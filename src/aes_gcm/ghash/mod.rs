@@ -231,6 +231,30 @@ mod tests {
             assert_eq!(got, expected, "mismatch with {chunk}-byte chunks");
         }
     }
+
+    /// The selected backend must agree with the portable reference backend,
+    /// including on the multi-block paths of the accelerated backends.
+    #[test]
+    fn test_backend_matches_reference() {
+        let h: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0xa5);
+        let data: [u8; 16 * 37] = core::array::from_fn(|i| ((i * 13 + 5) ^ (i >> 3)) as u8);
+
+        for nblocks in 0..=37 {
+            let blocks = &data[..nblocks * 16];
+
+            let mut state = backend::State::zero();
+            state.update(&backend::Key::new(&h), blocks);
+
+            let mut ref_state = reference::State::zero();
+            ref_state.update(&reference::Key::new(&h), blocks);
+
+            assert_eq!(
+                state.to_bytes(),
+                ref_state.to_bytes(),
+                "mismatch with {nblocks} blocks"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, feature = "with-bench"))]

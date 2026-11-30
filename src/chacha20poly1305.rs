@@ -7,6 +7,13 @@
 //! * the one shot interface [`ChaCha20Poly1305`]
 //! * the incremental interfaces, using [`Context`], [`ContextEncryption`] and [`ContextDecryption`]
 //!
+//! The extended nonce variant XChaCha20Poly1305, specified in [draft-irtf-cfrg-xchacha][3],
+//! is also available, using a 192 bits nonce which is large enough to be safely
+//! generated randomly:
+//!
+//! * the one shot interface [`XChaCha20Poly1305`]
+//! * the incremental interfaces, by creating the context with [`Context::new_xchacha`]
+//!
 //! The incremental interfaces should be used when you are streaming data or that
 //! you need more control over the memory usage, as the one-shot interface
 //! expects one single call with slices parameter.
@@ -60,6 +67,7 @@
 //!
 //! [1]: https://tools.ietf.org/html/rfc8439
 //! [2]: https://en.wikipedia.org/wiki/Authenticated_encryption
+//! [3]: https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha
 
 // Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 // http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
@@ -67,7 +75,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::chacha20::ChaCha;
+use crate::chacha20::{ChaCha, hchacha};
 use crate::cryptoutil::write_u64_le;
 use crate::poly1305::{Poly1305, Tag};
 use core::convert::TryFrom;
@@ -140,6 +148,27 @@ impl<const ROUNDS: usize> Context<ROUNDS> {
             aad_len: 0,
             data_len: 0,
         }
+    }
+
+    /// Create a new XChaCha context given the key and the extended nonce.
+    ///
+    /// The returned context is used exactly as the one returned by [`Context::new`].
+    ///
+    /// ```
+    /// use cryptoxide::chacha20poly1305::Context;
+    ///
+    /// let key : [u8; 32] = [0; 32];
+    /// let nonce : [u8; 24] = [1; 24];
+    /// let context = Context::<20>::new_xchacha(&key, &nonce);
+    /// ```
+    pub fn new_xchacha(key: &[u8; 32], nonce: &[u8; 24]) -> Self {
+        // derive a subkey with HChaCha from the first 16 bytes of the nonce,
+        // then use the IETF ChaCha with the subkey and a nonce made of 4 zero
+        // bytes followed by the remaining 8 bytes of the extended nonce
+        let subkey = hchacha::<ROUNDS>(key, nonce[0..16].try_into().unwrap());
+        let mut chacha_nonce = [0u8; 12];
+        chacha_nonce[4..12].copy_from_slice(&nonce[16..24]);
+        Self::new(&subkey, &chacha_nonce)
     }
 
     fn add_encrypted(&mut self, encrypted: &[u8]) {
@@ -268,7 +297,10 @@ impl<const ROUNDS: usize> ChaChaPoly1305<ROUNDS> {
     /// * nonce needs to be 12 bytes
     ///
     pub fn new(key: &[u8], nonce: &[u8; 12], aad: &[u8]) -> Self {
-        let mut context = Context::new(key, nonce);
+        Self::from_context(Context::new(key, nonce), aad)
+    }
+
+    fn from_context(mut context: Context<ROUNDS>, aad: &[u8]) -> Self {
         context.add_data(aad);
         ChaChaPoly1305 {
             context: context,
@@ -363,6 +395,64 @@ impl<const ROUNDS: usize> ChaChaPoly1305<ROUNDS> {
 
         ctx.decrypt(input, output);
         ctx.finalize(&Tag(tag_data)) == DecryptionResult::Match
+    }
+}
+
+/// A XChaCha20+Poly1305 Context (extended 192 bits nonce)
+///
+/// Apart from the key and nonce sizes, it has the same interface
+/// as [`ChaChaPoly1305`].
+#[derive(Clone)]
+pub struct XChaChaPoly1305<const ROUNDS: usize>(ChaChaPoly1305<ROUNDS>);
+
+/// Type alias to the common XChaChaPoly1305 with 20 rounds XChaCha
+pub type XChaCha20Poly1305 = XChaChaPoly1305<20>;
+
+impl<const ROUNDS: usize> XChaChaPoly1305<ROUNDS> {
+    /// Create a new XChaCha20Poly1305
+    ///
+    /// * key needs to be 32 bytes
+    /// * nonce needs to be 24 bytes
+    ///
+    pub fn new(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8]) -> Self {
+        Self(ChaChaPoly1305::from_context(
+            Context::new_xchacha(key, nonce),
+            aad,
+        ))
+    }
+
+    /// Encrypt input buffer to output buffer, and write an authenticated tag to out_tag.
+    ///
+    /// Output buffer need to be the same size as the input buffer
+    /// Out_tag mutable slice need to 16 bytes exactly.
+    ///
+    /// ```
+    /// use cryptoxide::chacha20poly1305::XChaCha20Poly1305;
+    ///
+    /// let key : [u8; 32] = [0; 32];
+    /// let nonce : [u8; 24] = [1; 24];
+    /// let aad : [u8; 0] = [];
+    /// let input : &[u8; 12] = b"hello world!";
+    /// let mut out : [u8; 12+16] = [0u8; 12+16];
+    /// let mut tag : [u8; 16] = [0u8; 16];
+    ///
+    /// // create a new cipher
+    /// let mut cipher = XChaCha20Poly1305::new(&key, &nonce, &aad);
+    ///
+    /// // encrypt the msg and append the tag at the end
+    /// cipher.encrypt(input, &mut out[0..12], &mut tag);
+    /// out[12..].copy_from_slice(&tag);
+    /// ```
+    pub fn encrypt(&mut self, input: &[u8], output: &mut [u8], out_tag: &mut [u8]) {
+        self.0.encrypt(input, output, out_tag)
+    }
+
+    /// Decrypt the input to the output buffer
+    ///
+    /// if the calculated tag during decryption doesn't match
+    /// the tag in parameter, then the function return False
+    pub fn decrypt(&mut self, input: &[u8], output: &mut [u8], tag: &[u8]) -> bool {
+        self.0.decrypt(input, output, tag)
     }
 }
 
@@ -510,6 +600,85 @@ mod test {
         for tv in tests.iter() {
             test_vector(&tv)
         }
+    }
+
+    // draft-irtf-cfrg-xchacha-03 appendix A.3.1
+    #[test]
+    fn test_xchacha20poly1305_vector() {
+        use super::{Context, DecryptionResult, XChaCha20Poly1305};
+        use crate::poly1305::Tag;
+
+        let key = [
+            0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d,
+            0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b,
+            0x9c, 0x9d, 0x9e, 0x9f,
+        ];
+        let nonce = [
+            0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d,
+            0x4e, 0x4f, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+        ];
+        let aad = [
+            0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+        ];
+        let plain_text: &[u8] = b"Ladies and Gentlemen of the class of '99: \
+            If I could offer you only one tip for the future, sunscreen would be it.";
+        let cipher_text: [u8; 114] = [
+            0xbd, 0x6d, 0x17, 0x9d, 0x3e, 0x83, 0xd4, 0x3b, 0x95, 0x76, 0x57, 0x94, 0x93, 0xc0,
+            0xe9, 0x39, 0x57, 0x2a, 0x17, 0x00, 0x25, 0x2b, 0xfa, 0xcc, 0xbe, 0xd2, 0x90, 0x2c,
+            0x21, 0x39, 0x6c, 0xbb, 0x73, 0x1c, 0x7f, 0x1b, 0x0b, 0x4a, 0xa6, 0x44, 0x0b, 0xf3,
+            0xa8, 0x2f, 0x4e, 0xda, 0x7e, 0x39, 0xae, 0x64, 0xc6, 0x70, 0x8c, 0x54, 0xc2, 0x16,
+            0xcb, 0x96, 0xb7, 0x2e, 0x12, 0x13, 0xb4, 0x52, 0x2f, 0x8c, 0x9b, 0xa4, 0x0d, 0xb5,
+            0xd9, 0x45, 0xb1, 0x1b, 0x69, 0xb9, 0x82, 0xc1, 0xbb, 0x9e, 0x3f, 0x3f, 0xac, 0x2b,
+            0xc3, 0x69, 0x48, 0x8f, 0x76, 0xb2, 0x38, 0x35, 0x65, 0xd3, 0xff, 0xf9, 0x21, 0xf9,
+            0x66, 0x4c, 0x97, 0x63, 0x7d, 0xa9, 0x76, 0x88, 0x12, 0xf6, 0x15, 0xc6, 0x8b, 0x13,
+            0xb5, 0x2e,
+        ];
+        let tag = [
+            0xc0, 0x87, 0x59, 0x24, 0xc1, 0xc7, 0x98, 0x79, 0x47, 0xde, 0xaf, 0xd8, 0x78, 0x0a,
+            0xcf, 0x49,
+        ];
+
+        // one shot encryption
+        let mut out = [0u8; 114];
+        let mut out_tag = [0u8; 16];
+        XChaCha20Poly1305::new(&key, &nonce, &aad).encrypt(plain_text, &mut out, &mut out_tag);
+        assert_eq!(out, cipher_text);
+        assert_eq!(out_tag, tag);
+
+        // one shot decryption
+        let mut out = [0u8; 114];
+        assert!(XChaCha20Poly1305::new(&key, &nonce, &aad).decrypt(&cipher_text, &mut out, &tag));
+        assert_eq!(&out[..], plain_text);
+
+        // one shot decryption of tempered data
+        let mut tempered = cipher_text;
+        tempered[10] ^= 1;
+        assert!(!XChaCha20Poly1305::new(&key, &nonce, &aad).decrypt(&tempered, &mut out, &tag));
+        assert!(!XChaCha20Poly1305::new(&key, &nonce, &aad[1..]).decrypt(
+            &cipher_text,
+            &mut out,
+            &tag
+        ));
+
+        // incremental encryption
+        let mut ctx = Context::<20>::new_xchacha(&key, &nonce);
+        ctx.add_data(&aad[0..5]);
+        ctx.add_data(&aad[5..]);
+        let mut ctx = ctx.to_encryption();
+        let mut out = [0u8; 114];
+        ctx.encrypt(&plain_text[0..50], &mut out[0..50]);
+        ctx.encrypt(&plain_text[50..], &mut out[50..]);
+        assert_eq!(out, cipher_text);
+        assert_eq!(ctx.finalize().0, tag);
+
+        // incremental decryption
+        let mut ctx = Context::<20>::new_xchacha(&key, &nonce);
+        ctx.add_data(&aad);
+        let mut ctx = ctx.to_decryption();
+        let mut out = cipher_text;
+        ctx.decrypt_mut(&mut out);
+        assert_eq!(&out[..], plain_text);
+        assert_eq!(ctx.finalize(&Tag(tag)), DecryptionResult::Match);
     }
 }
 

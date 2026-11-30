@@ -1,3 +1,9 @@
+# Unreleased
+
+* add XChaCha20Poly1305 (draft-irtf-cfrg-xchacha), with the one-shot interface `chacha20poly1305::XChaCha20Poly1305`
+  and the incremental interface through `chacha20poly1305::Context::new_xchacha`
+* expose the `chacha20::hchacha` function, and add the `chacha20::XChaCha20` type alias
+
 # 0.6.8
 
 * add SLH-DSA (FIPS 205) in the `slhdsa` module, under the new `slhdsa` feature, with the twelve

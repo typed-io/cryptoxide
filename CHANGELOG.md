@@ -3,6 +3,7 @@
 * add XChaCha20Poly1305 (draft-irtf-cfrg-xchacha), with the one-shot interface `chacha20poly1305::XChaCha20Poly1305`
   and the incremental interface through `chacha20poly1305::Context::new_xchacha`
 * expose the `chacha20::hchacha` function, and add the `chacha20::XChaCha20` type alias
+* make Choice::to_mask a bit more opaque using black_box to prevent a possible branch "optimisation"
 
 # 0.6.8
 

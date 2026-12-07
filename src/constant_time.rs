@@ -81,8 +81,12 @@ impl Choice {
 
     // Return an all-ones mask (`!0`) when true, or an all-zeros mask (`0`) when
     // false. Used to implement branch-free selection.
+    //
+    // The inner value goes through an optimisation barrier so that LLVM cannot
+    // infer it is restricted to 0 or 1, which would otherwise let it turn the
+    // mask-based selection back into a branch.
     pub(crate) const fn to_mask(self) -> u64 {
-        0u64.wrapping_sub(self.0)
+        0u64.wrapping_sub(core::hint::black_box(self.0))
     }
 }
 

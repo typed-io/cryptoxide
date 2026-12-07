@@ -1,4 +1,4 @@
-# Unreleased
+# 0.6.9
 
 * add XChaCha20Poly1305 (draft-irtf-cfrg-xchacha), with the one-shot interface `chacha20poly1305::XChaCha20Poly1305`
   and the incremental interface through `chacha20poly1305::Context::new_xchacha`

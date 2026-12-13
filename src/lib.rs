@@ -113,6 +113,8 @@ mod dsa_prehash;
 
 #[cfg(feature = "hmac")]
 pub mod hmac;
+#[cfg(feature = "kmac")]
+pub mod kmac;
 #[cfg(feature = "pbkdf2")]
 pub mod pbkdf2;
 #[cfg(feature = "poly1305")]

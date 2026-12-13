@@ -37,14 +37,15 @@ pub(crate) use keccakf::keccak_p;
 pub(super) const B: usize = 200;
 
 /// Engine for Keccak implementation where
-/// DSLEN = 0 (Keccak), 2 (SHA-3), 4 (Shake)
+/// DSLEN = 0 (Keccak), 2 (SHA-3 or cSHAKE), 4 (SHAKE).
+/// CSHAKE distinguishes the two-bit suffixes of cSHAKE and SHA-3.
 /// DIGESTLEN = capacity in bytes divided by 2. For the fixed-output algorithms
 /// (Keccak, SHA-3) this happens to equal the digest length in bytes (28, 32,
-/// 48, 64) and also bounds the squeeze output. For the SHAKE XOFs it is only
+/// 48, 64) and also bounds the squeeze output. For SHAKE and cSHAKE it is only
 /// the security parameter (16 for SHAKE128, 32 for SHAKE256) that determines
 /// the rate, while the output length is unbounded.
 #[derive(Clone)]
-pub(super) struct Engine<const DIGESTLEN: usize, const DSLEN: usize> {
+pub(crate) struct Engine<const DIGESTLEN: usize, const DSLEN: usize, const CSHAKE: bool = false> {
     state: [u8; B],    // B bytes
     can_absorb: bool,  // Can absorb
     can_squeeze: bool, // Can squeeze
@@ -52,14 +53,16 @@ pub(super) struct Engine<const DIGESTLEN: usize, const DSLEN: usize> {
                        // Squeeze offset for squeeze phase
 }
 
-impl<const DIGESTLEN: usize, const DSLEN: usize> Engine<DIGESTLEN, DSLEN> {
+impl<const DIGESTLEN: usize, const DSLEN: usize, const CSHAKE: bool>
+    Engine<DIGESTLEN, DSLEN, CSHAKE>
+{
     //pub const CAPACITY: usize = DIGESTLEN * 2;
 
     /// Whether the squeeze output is bounded to `DIGESTLEN` bytes (Keccak,
-    /// SHA-3) or unbounded (SHAKE extendable-output functions, `DSLEN == 4`).
-    const BOUNDED: bool = DSLEN != 4;
+    /// SHA-3) or unbounded (SHAKE, cSHAKE).
+    const BOUNDED: bool = DSLEN != 4 && !CSHAKE;
 
-    fn rate(&self) -> usize {
+    pub(crate) fn rate(&self) -> usize {
         B - (DIGESTLEN * 2)
     }
 
@@ -77,12 +80,14 @@ impl<const DIGESTLEN: usize, const DSLEN: usize> Engine<DIGESTLEN, DSLEN> {
         assert!(self.can_absorb);
 
         // Domain separation suffix bits followed by the first bit of the
-        // pad10*1 padding: Keccak (none) 1, SHA-3 01 1, SHAKE 1111 1.
+        // pad10*1 padding: Keccak (none) 1, SHA-3 01 1, cSHAKE 00 1, SHAKE 1111 1.
         const {
             assert!(DSLEN == 0 || DSLEN == 2 || DSLEN == 4);
+            assert!(!CSHAKE || DSLEN == 2);
         }
         let ds: u8 = match DSLEN {
             0 => 0x01,
+            2 if CSHAKE => 0x04,
             2 => 0x06,
             _ => 0x1f,
         };
@@ -99,7 +104,7 @@ impl<const DIGESTLEN: usize, const DSLEN: usize> Engine<DIGESTLEN, DSLEN> {
         self.can_absorb = false;
     }
 
-    pub(super) fn process(&mut self, data: &[u8]) {
+    pub(crate) fn process(&mut self, data: &[u8]) {
         if !self.can_absorb {
             panic!("Invalid state, absorb phase already finalized.");
         }
@@ -136,7 +141,7 @@ impl<const DIGESTLEN: usize, const DSLEN: usize> Engine<DIGESTLEN, DSLEN> {
         zero(&mut self.state);
     }
 
-    pub(super) fn output(&mut self, out: &mut [u8]) {
+    pub(crate) fn output(&mut self, out: &mut [u8]) {
         if !self.can_squeeze {
             panic!("Nothing left to squeeze.");
         }
@@ -182,6 +187,22 @@ impl<const DIGESTLEN: usize, const DSLEN: usize> Engine<DIGESTLEN, DSLEN> {
 
         if Self::BOUNDED && DIGESTLEN == self.offset {
             self.can_squeeze = false;
+        }
+    }
+}
+
+#[cfg(feature = "kmac")]
+pub(crate) type CShake<const S: usize> = Engine<S, 2, true>;
+
+#[cfg(feature = "kmac")]
+impl<const S: usize> CShake<S> {
+    /// Complete a partial block with zero bytes for SP 800-185 bytepad.
+    pub(crate) fn pad_to_block(&mut self) {
+        assert!(self.can_absorb);
+        // Absorbing zeros leaves the state unchanged up to the permutation.
+        if self.offset != 0 {
+            keccakf::keccak_f(&mut self.state);
+            self.offset = 0;
         }
     }
 }

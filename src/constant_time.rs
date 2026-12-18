@@ -111,6 +111,7 @@ fn barrier_bit(bit: u64) -> u64 {
 /// Choice can be converted back to a boolean operations, although
 /// once this is done, the operation will likely be non-constant.
 #[derive(Clone, Copy)]
+#[must_use]
 pub struct Choice(pub(crate) u64);
 
 /// Constant time equivalent to Option.
@@ -119,6 +120,7 @@ pub struct Choice(pub(crate) u64);
 /// it's just marked as valid / invalid with a Choice
 /// type.
 #[derive(Clone)]
+#[must_use]
 pub struct CtOption<T> {
     present: Choice, // if present the value is there and valid
     t: T,

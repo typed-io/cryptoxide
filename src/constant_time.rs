@@ -291,7 +291,12 @@ pub trait CtLesser: Sized {
 
 /// Check in constant time if the left object is equal to the right object
 ///
-/// This equivalent to the == operator found in the core library.
+/// This is equivalent to the `==` operator found in the core library.
+///
+/// For dynamically sized slices (`&[u8]`, `&[u64]`), comparisons iterate over
+/// `min(self.len(), b.len())` elements and combine the byte comparison with a
+/// constant-time length comparison. Note that execution time still scales with
+/// `min(self.len(), b.len())`.
 pub trait CtEqual<Rhs: ?Sized = Self> {
     /// Check that the two element are equal in constant time and return the associated `Choice`
     fn ct_eq(self, b: Rhs) -> Choice;
@@ -473,12 +478,12 @@ impl<const N: usize> CtEqual for &[u64; N] {
 
 impl CtEqual for &[u8] {
     fn ct_eq(self, b: &[u8]) -> Choice {
-        assert_eq!(self.len(), b.len());
+        let len_eq = (self.len() as u64).ct_eq(b.len() as u64);
         let mut acc = 0u64;
         for (x, y) in self.iter().zip(b.iter()) {
             acc |= (*x as u64) ^ (*y as u64);
         }
-        acc.ct_zero()
+        len_eq & acc.ct_zero()
     }
     fn ct_ne(self, b: Self) -> Choice {
         self.ct_eq(b).negate()
@@ -540,12 +545,12 @@ impl<const N: usize> CtSelect for [u8; N] {
 
 impl CtEqual for &[u64] {
     fn ct_eq(self, b: Self) -> Choice {
-        assert_eq!(self.len(), b.len());
+        let len_eq = (self.len() as u64).ct_eq(b.len() as u64);
         let mut acc = 0u64;
         for (x, y) in self.iter().zip(b.iter()) {
             acc |= x ^ y;
         }
-        acc.ct_zero()
+        len_eq & acc.ct_zero()
     }
     fn ct_ne(self, b: Self) -> Choice {
         self.ct_eq(b).negate()
@@ -671,5 +676,44 @@ mod tests {
         ct_array64_maybe_swap_with(&mut a, &mut b, Choice::TRUE);
         assert_eq!(a, [0xdead, 0xbeef, !0, 0]);
         assert_eq!(b, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn ct_eq_slices() {
+        let empty_u8: &[u8] = &[];
+        assert!(empty_u8.ct_eq(empty_u8).is_true());
+        assert!(empty_u8.ct_ne(empty_u8).is_false());
+
+        let a: &[u8] = &[1, 2, 3, 4];
+        let b: &[u8] = &[1, 2, 3, 4];
+        let c: &[u8] = &[1, 2, 3, 5];
+        let short: &[u8] = &[1, 2, 3];
+        assert!(a.ct_eq(b).is_true());
+        assert!(a.ct_ne(b).is_false());
+        assert!(a.ct_eq(c).is_false());
+        assert!(a.ct_ne(c).is_true());
+        assert!(a.ct_eq(short).is_false());
+        assert!(a.ct_ne(short).is_true());
+        assert!(short.ct_eq(a).is_false());
+        assert!(short.ct_ne(a).is_true());
+        assert!(empty_u8.ct_eq(a).is_false());
+
+        let empty_u64: &[u64] = &[];
+        assert!(empty_u64.ct_eq(empty_u64).is_true());
+        assert!(empty_u64.ct_ne(empty_u64).is_false());
+
+        let a64: &[u64] = &[1, 2, 3];
+        let b64: &[u64] = &[1, 2, 3];
+        let c64: &[u64] = &[1, 2, 4];
+        let short64: &[u64] = &[1, 2];
+        assert!(a64.ct_eq(b64).is_true());
+        assert!(a64.ct_ne(b64).is_false());
+        assert!(a64.ct_eq(c64).is_false());
+        assert!(a64.ct_ne(c64).is_true());
+        assert!(a64.ct_eq(short64).is_false());
+        assert!(a64.ct_ne(short64).is_true());
+        assert!(short64.ct_eq(a64).is_false());
+        assert!(short64.ct_ne(a64).is_true());
+        assert!(empty_u64.ct_eq(a64).is_false());
     }
 }

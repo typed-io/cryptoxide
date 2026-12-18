@@ -5,7 +5,7 @@
 //! * [ed25519-donna](https://github.com/floodyberry/ed25519-donna)
 //! * Sandy2x: New Curve25519 Speed Records
 
-use crate::constant_time::{Choice, CtEqual, ct_array64_maybe_set, ct_array64_maybe_swap_with};
+use crate::constant_time::{Choice, CtEqual, CtSelect, ct_array64_maybe_swap_with};
 use core::ops::{Add, Mul, Neg, Sub};
 
 // multiple of P
@@ -402,7 +402,7 @@ impl Fe {
     }
 
     pub(crate) fn maybe_set(&mut self, rhs: &Fe, do_swap: Choice) {
-        ct_array64_maybe_set(&mut self.0, &rhs.0, do_swap);
+        self.0.ct_assign(do_swap, &rhs.0);
     }
 }
 

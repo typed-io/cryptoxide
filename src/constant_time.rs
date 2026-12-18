@@ -424,16 +424,18 @@ impl CtSelect for u64 {
 
 impl<const N: usize> CtSelect for [u64; N] {
     fn ct_select(cond: Choice, a: &Self, b: &Self) -> Self {
+        let mask = cond.to_mask();
         let mut out = [0u64; N];
         for (o, (x, y)) in out.iter_mut().zip(a.iter().zip(b.iter())) {
-            *o = u64::ct_select(cond, x, y);
+            *o = y ^ (mask & (x ^ y));
         }
         out
     }
 
     fn ct_assign(&mut self, cond: Choice, other: &Self) {
+        let mask = cond.to_mask();
         for (s, o) in self.iter_mut().zip(other.iter()) {
-            s.ct_assign(cond, o);
+            *s ^= mask & (*s ^ *o);
         }
     }
 }
@@ -490,59 +492,11 @@ pub(crate) fn ct_array64_maybe_swap_with<const N: usize>(
     b: &mut [u64; N],
     swap: Choice,
 ) {
-    let mut tmp = [0; N];
-    let mask = swap.0.wrapping_neg(); // 0 | -1
-    for (xo, (xa, xb)) in tmp.iter_mut().zip(a.iter().zip(b.iter())) {
-        *xo = (*xa ^ *xb) & mask; // 0 if mask is 0 or xa^xb
-    }
-    for (xa, xo) in a.iter_mut().zip(tmp.iter()) {
-        *xa ^= xo;
-    }
-    for (xb, xo) in b.iter_mut().zip(tmp.iter()) {
-        *xb ^= xo;
-    }
-}
-
-#[allow(unused)]
-pub(crate) fn ct_array32_maybe_swap_with<const N: usize>(
-    a: &mut [i32; N],
-    b: &mut [i32; N],
-    swap: Choice,
-) {
-    let mut tmp = [0; N];
-    let mask = (swap.0 as u32).wrapping_neg(); // 0 | -1
-    for (xo, (xa, xb)) in tmp.iter_mut().zip(a.iter().zip(b.iter())) {
-        *xo = (*xa ^ *xb) & (mask as i32); // 0 if mask is 0 or xa^xb
-    }
-    for (xa, xo) in a.iter_mut().zip(tmp.iter()) {
-        *xa ^= xo;
-    }
-    for (xb, xo) in b.iter_mut().zip(tmp.iter()) {
-        *xb ^= xo;
-    }
-}
-
-#[allow(unused)]
-pub(crate) fn ct_array64_maybe_set<const N: usize>(a: &mut [u64; N], b: &[u64; N], swap: Choice) {
-    let mut tmp = [0; N];
-    let mask = swap.0.wrapping_neg(); // 0 | -1
-    for (xo, (xa, xb)) in tmp.iter_mut().zip(a.iter().zip(b.iter())) {
-        *xo = (*xa ^ *xb) & mask; // 0 if mask is 0 or xa^xb
-    }
-    for (xa, xo) in a.iter_mut().zip(tmp.iter()) {
-        *xa ^= xo;
-    }
-}
-
-#[allow(unused)]
-pub(crate) fn ct_array32_maybe_set<const N: usize>(a: &mut [i32; N], b: &[i32; N], swap: Choice) {
-    let mut tmp = [0; N];
-    let mask = (swap.0 as u32).wrapping_neg(); // 0 | -1
-    for (xo, (xa, xb)) in tmp.iter_mut().zip(a.iter().zip(b.iter())) {
-        *xo = (*xa ^ *xb) & (mask as i32); // 0 if mask is 0 or xa^xb
-    }
-    for (xa, xo) in a.iter_mut().zip(tmp.iter()) {
-        *xa ^= xo;
+    let mask = swap.to_mask();
+    for (xa, xb) in a.iter_mut().zip(b.iter_mut()) {
+        let diff = (*xa ^ *xb) & mask;
+        *xa ^= diff;
+        *xb ^= diff;
     }
 }
 
@@ -624,5 +578,19 @@ mod tests {
         assert_eq!(a, [4, 5, 6]);
         a.ct_assign(Choice::FALSE, &[7, 8, 9]);
         assert_eq!(a, [4, 5, 6]);
+    }
+
+    #[test]
+    fn ct_swap_array64() {
+        let mut a: [u64; 4] = [1, 2, 3, 4];
+        let mut b: [u64; 4] = [0xdead, 0xbeef, !0, 0];
+
+        ct_array64_maybe_swap_with(&mut a, &mut b, Choice::FALSE);
+        assert_eq!(a, [1, 2, 3, 4]);
+        assert_eq!(b, [0xdead, 0xbeef, !0, 0]);
+
+        ct_array64_maybe_swap_with(&mut a, &mut b, Choice::TRUE);
+        assert_eq!(a, [0xdead, 0xbeef, !0, 0]);
+        assert_eq!(b, [1, 2, 3, 4]);
     }
 }

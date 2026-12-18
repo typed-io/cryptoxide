@@ -55,6 +55,10 @@ const PAD: u8 = b'=';
 /// The result is always a multiple of 8, as the last block is completed with
 /// the `=` padding symbol.
 ///
+/// # Panics
+///
+/// Panics if the encoded length overflows `usize`.
+///
 /// ```
 /// use cryptoxide::constant_time::base32;
 ///
@@ -64,13 +68,20 @@ const PAD: u8 = b'=';
 /// assert_eq!(base32::encoded_len(6), 16);
 /// ```
 pub const fn encoded_len(decoded_len: usize) -> usize {
-    decoded_len.div_ceil(BLOCK_DECODED) * BLOCK_ENCODED
+    decoded_len
+        .div_ceil(BLOCK_DECODED)
+        .checked_mul(BLOCK_ENCODED)
+        .expect("base32: encoded length overflow")
 }
 
 /// Length of the Base32 encoding, without padding, of a `decoded_len` bytes input
 ///
 /// This is the number of symbols actually carrying data, i.e. the padding
 /// symbols of [`encoded_len`] are not counted.
+///
+/// # Panics
+///
+/// Panics if the encoded length overflows `usize`.
 ///
 /// ```
 /// use cryptoxide::constant_time::base32;
@@ -81,7 +92,14 @@ pub const fn encoded_len(decoded_len: usize) -> usize {
 /// assert_eq!(base32::encoded_len_unpadded(6), 10);
 /// ```
 pub const fn encoded_len_unpadded(decoded_len: usize) -> usize {
-    (decoded_len * 8).div_ceil(5)
+    let blocks = decoded_len / BLOCK_DECODED;
+    let rem = decoded_len % BLOCK_DECODED;
+    let tail = (rem * 8).div_ceil(5);
+    blocks
+        .checked_mul(BLOCK_ENCODED)
+        .expect("base32: encoded length overflow")
+        .checked_add(tail)
+        .expect("base32: encoded length overflow")
 }
 
 /// Number of data symbols needed by the last, possibly partial, block of
@@ -595,5 +613,38 @@ mod tests {
         let (present, output) = decode::<8, 3>(b"MZXW6!==").into_parts();
         assert!(present.is_false());
         assert_eq!(output.len(), 3);
+    }
+
+    #[test]
+    fn encoded_len_bounds() {
+        let max_blocks = usize::MAX / BLOCK_ENCODED;
+        let max_padded_decoded = max_blocks * BLOCK_DECODED;
+        assert_eq!(encoded_len(max_padded_decoded), max_blocks * BLOCK_ENCODED);
+
+        // Values above usize::MAX / 8 previously overflowed `decoded_len * 8`.
+        let above_eighth = usize::MAX / 8 + 1;
+        assert_eq!(
+            encoded_len_unpadded(above_eighth),
+            (above_eighth / BLOCK_DECODED) * BLOCK_ENCODED
+                + ((above_eighth % BLOCK_DECODED) * 8).div_ceil(5)
+        );
+
+        // Exact maximum decoded length whose unpadded encoding fits in usize.
+        let max_unpadded_decoded = max_padded_decoded + 4;
+        assert_eq!(encoded_len_unpadded(max_unpadded_decoded), usize::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "base32: encoded length overflow")]
+    fn encoded_len_overflow() {
+        let max_padded_decoded = (usize::MAX / BLOCK_ENCODED) * BLOCK_DECODED;
+        let _ = encoded_len(max_padded_decoded + 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "base32: encoded length overflow")]
+    fn encoded_len_unpadded_overflow() {
+        let max_unpadded_decoded = (usize::MAX / BLOCK_ENCODED) * BLOCK_DECODED + 4;
+        let _ = encoded_len_unpadded(max_unpadded_decoded + 1);
     }
 }

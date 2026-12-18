@@ -4,17 +4,13 @@
 //! The alphabet is the standard one: `0`-`9` for the values 0 to 9, and
 //! `A`-`F` for the values 10 to 15.
 //!
-//! Unlike Base32, Base16 produces no padding: every input byte maps to exactly
-//! two symbols, so the encoded size is always `2 * decoded_len`. The functions
-//! named after their padded counterparts (e.g. [`decode`], [`encode`]) are
-//! kept for API symmetry with the other encodings and behave identically to
-//! their unpadded counterparts.
+//! Unlike Base32 and Base64, Base16 produces no padding: every input byte maps
+//! to exactly two symbols, so the encoded size is always `2 * decoded_len`.
 //!
 //! Every function here works on fixed size buffers: the length of the input
 //! `N` and the length of the output `M` are const generic parameters, and
-//! their relation is checked at compilation time. Use [`encoded_len`] (or
-//! [`encoded_len_unpadded`]) to compute the encoded size associated with a
-//! given decoded size:
+//! their relation is checked at compilation time. Use [`encoded_len`] to
+//! compute the encoded size associated with a given decoded size:
 //!
 //! ```
 //! use cryptoxide::constant_time::base16;
@@ -56,6 +52,10 @@ const BLOCK_ENCODED: usize = 2;
 /// The result is always `2 * decoded_len`, as every input byte maps to two
 /// hexadecimal symbols.
 ///
+/// # Panics
+///
+/// Panics if the encoded length overflows `usize`.
+///
 /// ```
 /// use cryptoxide::constant_time::base16;
 ///
@@ -65,24 +65,9 @@ const BLOCK_ENCODED: usize = 2;
 /// assert_eq!(base16::encoded_len(4), 8);
 /// ```
 pub const fn encoded_len(decoded_len: usize) -> usize {
-    decoded_len * 2
-}
-
-/// Length of the Base16 encoding, without padding, of a `decoded_len` bytes input
-///
-/// For Base16 every input byte already maps to a whole number of symbols, so
-/// this is equal to [`encoded_len`].
-///
-/// ```
-/// use cryptoxide::constant_time::base16;
-///
-/// assert_eq!(base16::encoded_len_unpadded(0), 0);
-/// assert_eq!(base16::encoded_len_unpadded(1), 2);
-/// assert_eq!(base16::encoded_len_unpadded(3), 6);
-/// assert_eq!(base16::encoded_len_unpadded(4), 8);
-/// ```
-pub const fn encoded_len_unpadded(decoded_len: usize) -> usize {
-    decoded_len * 2
+    decoded_len
+        .checked_mul(BLOCK_ENCODED)
+        .expect("base16: encoded length overflow")
 }
 
 /// Map a 4 bits value to its symbol in the alphabet, in constant time
@@ -185,7 +170,6 @@ fn decode_raw(input: &[u8], output: &mut [u8]) -> Choice {
 /// Encode a `N` bytes input into its `M` symbols Base16 representation
 ///
 /// `M` need to be [`encoded_len`]`(N)`, which is checked at compilation time.
-/// As Base16 produces no padding, this is identical to [`encode_unpadded`].
 ///
 /// ```
 /// use cryptoxide::constant_time::base16;
@@ -202,46 +186,10 @@ pub fn encode<const N: usize, const M: usize>(input: &[u8; N]) -> [u8; M] {
 /// Encode a bytes input slice into its symbols Base16 representation.
 ///
 /// `output.len()` need to be [`encoded_len`]`(input.len())`, which is checked at runtime.
-/// As Base16 produces no padding, this is identical to [`encode_unpadded_slice`].
 pub fn encode_slice(input: &[u8], output: &mut [u8]) {
     assert_eq!(
         output.len(),
         encoded_len(input.len()),
-        "base16: invalid encoded output size"
-    );
-    encode_raw(input, output)
-}
-
-/// Encode a `N` bytes input into its `M` symbols Base16 representation
-///
-/// `M` need to be [`encoded_len_unpadded`]`(N)`, which is checked at compilation time.
-/// As Base16 produces no padding, this is identical to [`encode`].
-///
-/// ```
-/// use cryptoxide::constant_time::base16;
-///
-/// assert_eq!(&base16::encode_unpadded::<3, 6>(b"foo"), b"666F6F");
-/// ```
-pub fn encode_unpadded<const N: usize, const M: usize>(input: &[u8; N]) -> [u8; M] {
-    const {
-        assert!(
-            M == encoded_len_unpadded(N),
-            "base16: invalid encoded output size"
-        )
-    }
-    let mut output = [0; M];
-    encode_raw(input, &mut output);
-    output
-}
-
-/// Encode a bytes input slice into its symbols Base16 representation.
-///
-/// `output.len()` need to be [`encoded_len_unpadded`]`(input.len())`, which is checked at runtime.
-/// As Base16 produces no padding, this is identical to [`encode_slice`].
-pub fn encode_unpadded_slice(input: &[u8], output: &mut [u8]) {
-    assert_eq!(
-        output.len(),
-        encoded_len_unpadded(input.len()),
         "base16: invalid encoded output size"
     );
     encode_raw(input, output)
@@ -287,46 +235,6 @@ pub fn decode_slice(input: &[u8], output: &mut [u8]) -> Choice {
     decode_raw(input, output)
 }
 
-/// Decode a `N` symbols unpadded Base16 input into its `M` bytes representation
-///
-/// `N` need to be [`encoded_len_unpadded`]`(M)`, which is checked at compilation time.
-///
-/// As every Base16 byte maps to a whole number of symbols, this behaves exactly
-/// like [`decode`]; it exists for API symmetry with the other encodings.
-///
-/// ```
-/// use cryptoxide::constant_time::base16;
-///
-/// let decoded = base16::decode_unpadded::<6, 3>(b"666F6F");
-/// assert_eq!(decoded.into_option(), Some(*b"foo"));
-/// ```
-pub fn decode_unpadded<const N: usize, const M: usize>(input: &[u8; N]) -> CtOption<[u8; M]> {
-    const {
-        assert!(
-            N == encoded_len_unpadded(M),
-            "base16: invalid encoded input size"
-        )
-    }
-    let mut output = [0; M];
-    let valid = decode_raw(input, &mut output);
-    (valid, output).into()
-}
-
-/// Decode an unpadded Base16 input slice into its output slice.
-///
-/// `N` need to be [`encoded_len_unpadded`]`(M)`, which is asserted at runtime.
-///
-/// As every Base16 byte maps to a whole number of symbols, this behaves exactly
-/// like [`decode_slice`]; it exists for API symmetry with the other encodings.
-pub fn decode_unpadded_slice(input: &[u8], output: &mut [u8]) -> Choice {
-    assert_eq!(
-        input.len(),
-        encoded_len_unpadded(output.len()),
-        "base16: invalid encoded input size"
-    );
-    decode_raw(input, output)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,25 +265,6 @@ mod tests {
         assert_eq!(decode::<6, 3>(b"666F6F").into_option(), Some(*b"foo"));
         assert_eq!(
             decode::<12, 6>(b"666F6F626172").into_option(),
-            Some(*b"foobar")
-        );
-    }
-
-    #[test]
-    fn rfc4648_unpadded() {
-        assert_eq!(&encode_unpadded::<1, 2>(b"f"), b"66");
-        assert_eq!(&encode_unpadded::<2, 4>(b"fo"), b"666F");
-        assert_eq!(&encode_unpadded::<3, 6>(b"foo"), b"666F6F");
-        assert_eq!(&encode_unpadded::<6, 12>(b"foobar"), b"666F6F626172");
-
-        assert_eq!(decode_unpadded::<2, 1>(b"66").into_option(), Some(*b"f"));
-        assert_eq!(decode_unpadded::<4, 2>(b"666F").into_option(), Some(*b"fo"));
-        assert_eq!(
-            decode_unpadded::<6, 3>(b"666F6F").into_option(),
-            Some(*b"foo")
-        );
-        assert_eq!(
-            decode_unpadded::<12, 6>(b"666F6F626172").into_option(),
             Some(*b"foobar")
         );
     }
@@ -412,18 +301,10 @@ mod tests {
                 }
 
                 {
-                    let encoded = encode_unpadded::<$m, $n>(&chunk);
-                    assert_eq!(
-                        decode_unpadded::<$n, $m>(&encoded).into_option(),
-                        Some(chunk)
-                    );
-                }
-
-                {
                     let mut encoded = [0; $n];
                     let mut decoded = [0; $m];
                     encode_slice(&chunk, &mut encoded);
-                    decode_slice(&encoded, &mut decoded);
+                    assert!(decode_slice(&encoded, &mut decoded).is_true());
                     assert_eq!(decoded, chunk);
                 }
             };
@@ -449,21 +330,17 @@ mod tests {
 
         // the lower case alphabet is rejected
         assert!(decode::<2, 1>(b"6f").into_option().is_none());
-        assert!(decode_unpadded::<2, 1>(b"6f").into_option().is_none());
     }
 
     #[test]
-    fn padded_equals_unpadded() {
-        // base16 produces no padding, so the "padded" and "unpadded" APIs
-        // agree on every input
-        assert_eq!(encode::<3, 6>(b"foo"), encode_unpadded::<3, 6>(b"foo"));
+    fn encoded_len_bounds() {
+        let max_decoded = usize::MAX / BLOCK_ENCODED;
+        assert_eq!(encoded_len(max_decoded), max_decoded * BLOCK_ENCODED);
+    }
 
-        let encoded = encode::<3, 6>(b"foo");
-        assert_eq!(
-            decode::<6, 3>(&encoded).into_option(),
-            decode_unpadded::<6, 3>(&encoded).into_option()
-        );
-        assert!(decode::<6, 3>(&encoded).into_option().is_some());
-        assert_eq!(decode::<0, 0>(b"").into_option(), Some(*b""));
+    #[test]
+    #[should_panic(expected = "base16: encoded length overflow")]
+    fn encoded_len_overflow() {
+        let _ = encoded_len(usize::MAX / BLOCK_ENCODED + 1);
     }
 }

@@ -159,7 +159,8 @@ pub fn xor_array64_mut<const N: usize>(lhs: &mut [u64; N], rhs: &[u64; N]) {
     }
 }
 
-/// Zero all bytes in dst
+/// Zero all bytes in `dst` using volatile writes so the compiler cannot
+/// optimize away the wipe via dead-store elimination.
 #[cfg(any(
     feature = "blake2",
     feature = "hmac",
@@ -171,9 +172,13 @@ pub fn xor_array64_mut<const N: usize>(lhs: &mut [u64; N], rhs: &[u64; N]) {
 ))]
 #[inline]
 pub fn zero(dst: &mut [u8]) {
-    unsafe {
-        core::ptr::write_bytes(dst.as_mut_ptr(), 0, dst.len());
+    for byte in dst.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned, exclusively borrowed reference.
+        unsafe {
+            core::ptr::write_volatile(byte, 0);
+        }
     }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 /// A fixed size buffer of N bytes useful for cryptographic operations.

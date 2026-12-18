@@ -33,6 +33,73 @@ pub mod base16;
 pub mod base32;
 pub mod base64;
 
+/// Compiler optimization barrier for a register-sized value.
+///
+/// Emits no instructions on supported architectures while preventing the
+/// optimizer from inferring value ranges or boolean (`i1`) provenance across
+/// the barrier, so constant-time bit arithmetic is not lowered back into
+/// branches or `select` instructions.
+#[inline(always)]
+fn barrier_usize(mut x: usize) -> usize {
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "loongarch64",
+        target_arch = "s390x",
+    ))]
+    // SAFETY: An empty assembly template with a single `inout(reg)` operand
+    // emits no instructions and acts solely as a compiler optimization barrier.
+    unsafe {
+        core::arch::asm!(
+            "/* {0} */",
+            inout(reg) x,
+            options(pure, nomem, preserves_flags, nostack),
+        );
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "loongarch64",
+        target_arch = "s390x",
+    )))]
+    {
+        x = core::hint::black_box(x);
+    }
+
+    x
+}
+
+/// Compiler optimization barrier for a full `u64` value.
+#[inline(always)]
+fn barrier_u64(v: u64) -> u64 {
+    #[cfg(target_pointer_width = "64")]
+    {
+        barrier_usize(v as usize) as u64
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        let lo = barrier_usize(v as usize) as u64;
+        let hi = barrier_usize((v >> 32) as usize) as u64;
+        lo | (hi << 32)
+    }
+}
+
+/// Compiler optimization barrier for a `{0, 1}` bit stored in a `u64`.
+#[inline(always)]
+fn barrier_bit(bit: u64) -> u64 {
+    debug_assert!(bit <= 1);
+    barrier_usize(bit as usize) as u64
+}
+
 /// Constant time boolean
 ///
 /// This implementation uses a u64 under the hood, but it's never exposed
@@ -72,6 +139,14 @@ impl Choice {
     pub fn is_false(self) -> bool {
         self.0 == 0
     }
+    /// Construct a `Choice` from a `{0, 1}` bit through an optimization barrier
+    /// so the compiler cannot track boolean (`i1`) provenance or value ranges
+    /// into subsequent constant-time operations.
+    #[inline(always)]
+    fn from_bit(bit: u64) -> Self {
+        Self(barrier_bit(bit))
+    }
+
     /// Toggle the value represented by the Choice in constant time
     ///
     /// true become false, false become true
@@ -83,10 +158,11 @@ impl Choice {
     // false. Used to implement branch-free selection.
     //
     // The inner value goes through an optimisation barrier so that LLVM cannot
-    // infer it is restricted to 0 or 1, which would otherwise let it turn the
-    // mask-based selection back into a branch.
-    pub(crate) const fn to_mask(self) -> u64 {
-        0u64.wrapping_sub(core::hint::black_box(self.0))
+    // infer it is restricted to 0 or 1 (e.g. after `Choice::TRUE & cond`),
+    // which would otherwise let it turn mask-based selection into a select or branch.
+    #[inline(always)]
+    pub(crate) fn to_mask(self) -> u64 {
+        0u64.wrapping_sub(barrier_bit(self.0))
     }
 }
 
@@ -252,10 +328,12 @@ impl CtEqual for Choice {
 
 impl CtZero for u64 {
     fn ct_zero(self) -> Choice {
-        Choice(1 ^ ((self | self.wrapping_neg()) >> 63))
+        let v = barrier_u64(self);
+        Choice::from_bit(1 ^ ((v | v.wrapping_neg()) >> 63))
     }
     fn ct_nonzero(self) -> Choice {
-        Choice((self | self.wrapping_neg()) >> 63)
+        let v = barrier_u64(self);
+        Choice::from_bit((v | v.wrapping_neg()) >> 63)
     }
 }
 
@@ -288,7 +366,7 @@ impl CtEqual for u8 {
 
 impl CtLesser for u64 {
     fn ct_lt(a: Self, b: Self) -> Choice {
-        Choice((a ^ ((a ^ b) | (a.wrapping_sub(b) ^ b))) >> 63)
+        Choice::from_bit((a ^ ((a ^ b) | (a.wrapping_sub(b) ^ b))) >> 63)
     }
 }
 
@@ -481,8 +559,7 @@ impl<const N: usize> CtLesser for &[u8; N] {
             let x2: i8 = (x1 >> 8) as i8;
             borrow = (0x0 - x2) as u8;
         }
-        let borrow = borrow as u64;
-        Choice((borrow | borrow.wrapping_neg()) >> 63)
+        Choice::from_bit(borrow as u64)
     }
 }
 
